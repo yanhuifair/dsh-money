@@ -95,9 +95,18 @@ check('旧模型名按 Flash 计费', () => {
 });
 
 // ---------- 3) 端到端：workspacesAll 出口契约 ----------
+// 事件落在「运行日的北京自然日」：workspacesAll 的 7 天窗口按真实今天开窗，
+// 固定日期夹具会在窗口滑过事件日后整组归零（1.10.3 前曾因此整组 FAIL）。
+// 10:00 在北京工作日高峰窗口（9-12）内；周末/假日由 mod.isPeak 显式分支两套期望值。
+const TODAY_BJT_MIDNIGHT = Math.floor((Date.now() + 8 * 3600e3) / DAY) * DAY - 8 * 3600e3;
+const EV_TIME = TODAY_BJT_MIDNIGHT + 10 * 3600e3;
+const EV_PEAK = mod.isPeak(EV_TIME);
+// ev1 (1e6,0,1e5) → 高峰 2.8 / 闲时 1.4；ev3 (5e5,5e5,5e4) → 高峰 1.42 / 闲时 0.71
+const API_EXPECT = EV_PEAK ? 4.22 : 2.11;
+const SIM_EXPECT = EV_PEAK ? 2.8 : 1.4;
 const ev = (seq, model, u) => ({
   seq,
-  time: BJT(2026, 11, 26, 10), // 高峰时段
+  time: EV_TIME,
   type: 'assistant/message',
   data: { message: { id: 'm' + seq, source: { model } }, usage: u },
 });
@@ -121,9 +130,9 @@ function runService(events, sessionIds, mutateRegistry) {
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
 const mixedEvents = [
-  ev(1, 'deepseek-flash', usage(1000000, 0, 100000)),   // API 高峰
+  ev(1, 'deepseek-flash', usage(1000000, 0, 100000)),   // API
   ev(2, 'ollama/qwen3', usage(1000000, 0, 100000)),     // 本地模拟
-  ev(3, 'deepseek-flash', usage(500000, 500000, 50000)), // API 高峰
+  ev(3, 'deepseek-flash', usage(500000, 500000, 50000)), // API
 ];
 
 let lastTotal = null;
@@ -141,12 +150,12 @@ check('分桶不串：API 总额 = 峰 + 闲；本地模拟不进 API 桶', () =
   assert.equal(ws.simCost != null, true, '应有本地模拟费用');
   const peakOffSum = (ws.peakCost || 0) + (ws.offPeakCost || 0);
   assert.ok(Math.abs(peakOffSum - ws.cost) < 1e-8, `峰+闲 ${peakOffSum} 应等于 API 总额 ${ws.cost}`);
-  // 高峰价 flash = {hit .04, miss 2, out 8}
-  // ev1 (1e6,0,1e5)   → (1e6*2 + 1e5*8)/1e6       = 2.8
-  // ev3 (5e5,5e5,5e4) → (5e5*2 + 5e5*0.04 + 5e4*8)/1e6 = 1.42
-  assert.ok(Math.abs(ws.cost - 4.22) < 1e-6, `API 总额应约 4.22，实际 ${ws.cost}`);
-  // 本地模型按 Flash 同规则同价：ev2 与 ev1 同用量 → 2.8（且不得进 API 桶）
-  assert.ok(Math.abs(ws.simCost - 2.8) < 1e-6, `本地合计应约 2.8，实际 ${ws.simCost}`);
+  // 高峰价 flash = {hit .04, miss 2, out 8}；闲时 = 高峰 / 2
+  // ev1 (1e6,0,1e5)   → 高峰 (1e6*2 + 1e5*8)/1e6 = 2.8   / 闲时 1.4
+  // ev3 (5e5,5e5,5e4) → 高峰 (5e5*2 + 5e5*0.04 + 5e4*8)/1e6 = 1.42 / 闲时 0.71
+  assert.ok(Math.abs(ws.cost - API_EXPECT) < 1e-6, `API 总额应约 ${API_EXPECT}，实际 ${ws.cost}`);
+  // 本地模型按 Flash 同规则同价：ev2 与 ev1 同用量 → 同值（且不得进 API 桶）
+  assert.ok(Math.abs(ws.simCost - SIM_EXPECT) < 1e-6, `本地合计应约 ${SIM_EXPECT}，实际 ${ws.simCost}`);
 });
 check('按北京自然日归桶：今日 API 与本地都有值，其余为 0', () => {
   const today = w1.days[0];

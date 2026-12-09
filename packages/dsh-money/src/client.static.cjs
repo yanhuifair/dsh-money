@@ -35,6 +35,36 @@ const REG = (function () {
   return host[key] || (host[key] = { slots: new Set(), started: false });
 })();
 
+/**
+ * 深浅主题调色板（跟随 DSH 宿主主题，issue #3）。
+ *
+ * DSH 主题 presenter 把解析后的配色方案投影到 body[data-ds-dark-theme]
+ * （有属性 = 深色、无属性 = 浅色），本调色板沿用 DSH 自身的约定：
+ *  - 默认（无属性）= 深色调色板：没有该机制的旧版 DSH 界面恒为深色，保持原有配色；
+ *  - body:not([data-ds-dark-theme]) = 浅色调色板：金色/橙/绿三个品牌色压暗，
+ *    在浅色底徽章与时刻盘填充上保持 ≥4.5:1 对比度（浅色原色对比仅 2:1 左右）。
+ * 其余文字/边框/表面色本就走 --dsw-alias-* token，由宿主自动换肤，不在此重复。
+ * 样式只向 head 注入一次（跨 apply / 热重载幂等）。
+ */
+const THEME_STYLE_CSS = 'body{--dsh-money-gold:#f0c11d;--dsh-money-peak:#ff8f1f;--dsh-money-offpeak:#3fb950;'
+  + '--dsh-money-bar:rgba(240,193,29,0.9);--dsh-money-bar-zero:rgba(128,128,128,0.25)}'
+  + 'body:not([data-ds-dark-theme]){--dsh-money-gold:#8a6100;--dsh-money-peak:#c2410c;--dsh-money-offpeak:#166534;'
+  + '--dsh-money-bar:rgba(138,97,0,0.85);--dsh-money-bar-zero:rgba(128,128,128,0.3)}';
+function ensureThemeStyle() {
+  if (typeof document === 'undefined' || !document.head) return;
+  const host = typeof globalThis !== 'undefined' ? globalThis : {};
+  if (host.__dshMoneyThemeStyle) return;
+  host.__dshMoneyThemeStyle = true;
+  try {
+    const style = document.createElement('style');
+    style.setAttribute('data-dsh-money-theme', '');
+    style.textContent = THEME_STYLE_CSS;
+    document.head.appendChild(style);
+  } catch (e) {
+    host.__dshMoneyThemeStyle = false; // 注入失败允许下次 apply 重试
+  }
+}
+
 function apply(ctx) {
   const remote = ctx && ctx.remote ? ctx.remote.moneyCost : null;
   if (!remote) return;
@@ -138,7 +168,7 @@ function apply(ctx) {
       .finally(() => { inflight.delete(sessionId); });
   }
 
-  const GOLD = '#f0c11d';
+  const GOLD = 'var(--dsh-money-gold,#f0c11d)';
   // 本地模型模拟徽章：独立于 API 计费徽章，白字，放 API 徽章右侧
   const simBadgeStyle = { color: 'var(--dsw-alias-label-primary,#f5f5f5)' };
   /** 单位与估算口径的灰色注释行（无冒号，全宽展示） */
@@ -226,7 +256,7 @@ function apply(ctx) {
   function periodBadgeStyle(peak) {
     return {
       ...badgeStyle,
-      color: peak ? '#ff8f1f' : '#3fb950',
+      color: peak ? 'var(--dsh-money-peak,#ff8f1f)' : 'var(--dsh-money-offpeak,#3fb950)',
       background: peak ? 'rgba(255,143,31,0.12)' : 'rgba(63,185,80,0.12)',
     };
   }
@@ -314,7 +344,7 @@ function apply(ctx) {
       const bar = document.createElement('div');
       const h = cost > 0 ? Math.max(3, Math.round((cost / (max || 1)) * 54)) : 2;
       bar.style.cssText = 'width:16px;border-radius:3px 3px 0 0;background:'
-        + (cost > 0 ? 'rgba(240,193,29,0.9)' : 'rgba(128,128,128,0.25)')
+        + (cost > 0 ? 'var(--dsh-money-bar,rgba(240,193,29,0.9))' : 'var(--dsh-money-bar-zero,rgba(128,128,128,0.25))')
         + ';height:' + h + 'px;';
       barArea.appendChild(bar);
       const day = document.createElement('div');
@@ -380,8 +410,8 @@ function apply(ctx) {
    *  每小时一个刻度与数字；闲时整圆绿底，高峰窗口橙色扇区，指针指向当前时刻 */
   function renderClock(el, clock) {
     const SVG = 'http://www.w3.org/2000/svg';
-    const GREEN = '#3fb950';
-    const ORANGE = '#ff8f1f';
+    const GREEN = 'var(--dsh-money-offpeak,#3fb950)';
+    const ORANGE = 'var(--dsh-money-peak,#ff8f1f)';
     const TICK = 'var(--dsw-alias-label-tertiary,#7a7a85)';
     // 当天 0–24 小时横轴：绿轨=闲时、橙段=高峰、每小时刻度与数字、白线=当前时刻
     const X0 = 10, W = 340; // viewBox 360×46
@@ -429,7 +459,7 @@ function apply(ctx) {
     const marker = document.createElementNS(SVG, 'line');
     marker.setAttribute('x1', nx); marker.setAttribute('y1', '7');
     marker.setAttribute('x2', nx); marker.setAttribute('y2', '25');
-    marker.setAttribute('stroke', clock.peak ? '#ff8f1f' : '#3fb950');
+    marker.setAttribute('stroke', clock.peak ? 'var(--dsh-money-peak,#ff8f1f)' : 'var(--dsh-money-offpeak,#3fb950)');
     marker.setAttribute('stroke-width', '2');
     marker.setAttribute('stroke-linecap', 'round');
     svg.appendChild(marker);
@@ -656,7 +686,7 @@ function apply(ctx) {
     const lines = period.peak
       ? ['当前计费时段：高峰', '本次高峰：' + since + ' 起', '下次切换：' + next + ' 起为闲时']
       : ['当前计费时段：闲时', '本次闲时：' + since + ' 起', '下次切换：' + next + ' 起为高峰'];
-    const out = { lines: lines.slice(), titleColor: period.peak ? '#ff8f1f' : '#3fb950' };
+    const out = { lines: lines.slice(), titleColor: period.peak ? 'var(--dsh-money-peak,#ff8f1f)' : 'var(--dsh-money-offpeak,#3fb950)' };
     // 当天时刻盘（host 1.5.2+ 提供 dayMidnightAt / dayPeakWindows）
     if (typeof period.dayMidnightAt === 'number' && Array.isArray(period.dayPeakWindows)) {
       const wins = period.dayPeakWindows;
@@ -999,7 +1029,7 @@ function apply(ctx) {
           if (!badge) {
             badge = document.createElement('span');
             badge.className = 'dsh-money-ws-badge';
-            badge.style.cssText = 'color:#f0c11d;font-size:11px;padding:4px;line-height:11px;border-radius:8px;background:rgba(128,128,128,0.12);margin-left:4px;flex:none;white-space:nowrap;cursor:pointer;';
+            badge.style.cssText = 'color:var(--dsh-money-gold,#f0c11d);font-size:11px;padding:4px;line-height:11px;border-radius:8px;background:rgba(128,128,128,0.12);margin-left:4px;flex:none;white-space:nowrap;cursor:pointer;';
             bindTip(badge);
             row.appendChild(badge);
           }
@@ -1219,6 +1249,7 @@ function apply(ctx) {
   injectSlot('settings.general.item', 'cost-currency', 30, () => React.createElement(CurrencySettingRow));
   injectSlot('sidebar.footer.action', 'money-balance', 10, (props) => React.createElement(BalanceAction, props));
 
+  ensureThemeStyle();
   startSidebarObserver();
 }
 
